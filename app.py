@@ -169,6 +169,39 @@ def construir_geometria_editable(
     return pd.DataFrame(filas)
 
 
+
+def adaptar_geometria_a_zonas(geom_df: pd.DataFrame, target_n_zonas: int, tau_ref_s: float = 120.0) -> pd.DataFrame:
+    """Adapta una geometría (por ej. 11 zonas de Pasteur.ini) a target_n_zonas (1..13) preservando valores editados."""
+    target_n_zonas = int(np.clip(target_n_zonas, 1, 13))
+    df = geom_df.copy().reset_index(drop=True)
+    cur_n = len(df)
+    if cur_n == target_n_zonas:
+        df["zona"] = np.arange(1, target_n_zonas + 1)
+        return df
+    if cur_n > target_n_zonas:
+        out = df.iloc[:target_n_zonas].copy().reset_index(drop=True)
+        out["zona"] = np.arange(1, target_n_zonas + 1)
+        out.loc[out.index[-1], "gap_m"] = 0.0
+        return out
+
+    # Expandir conservando las zonas existentes y agregando cámaras adicionales (ej. 12 y 13)
+    base_extra = construir_geometria_editable(target_n_zonas, float(df["longitud_m"].sum() + df["gap_m"].sum()), tau_ref_s)
+    filas = []
+    for i in range(target_n_zonas):
+        if i < cur_n:
+            row = df.iloc[i].to_dict()
+            row["zona"] = i + 1
+            filas.append(row)
+        else:
+            row = base_extra.iloc[i].to_dict()
+            row["zona"] = i + 1
+            row["codigo_krones"] = f"Z{i + 1}"
+            row["tipo"] = "Regen Fría"
+            filas.append(row)
+    out = pd.DataFrame(filas)
+    out.loc[out.index[-1], "gap_m"] = 0.0
+    return out
+
 # ---------------------------------------------------------------------------
 # 4. Gemelo Digital: Inercia Térmica + Calibración (scipy.optimize.minimize)
 # ---------------------------------------------------------------------------
@@ -511,7 +544,7 @@ st.title("Pasteurizador Digital v2 — Gemelo Editable + Krones L9 + Entrenamien
 
 with st.sidebar:
     st.header("1. Geometría e Inercia (1–13 Zonas)")
-    n_zonas = st.number_input("Número de Cámaras / Zonas", min_value=1, max_value=13, value=13, step=1)
+    n_zonas = st.number_input("Número de Cámaras / Zonas (L9 base 11, editable hasta 13)", min_value=1, max_value=13, value=11, step=1)
     longitud_total_m = st.number_input("Longitud Total del Túnel (m)", min_value=5.0, max_value=60.0, value=28.0, step=0.5)
     tau_ref_s = st.number_input("Inercia Base τ referencia (s)", min_value=10.0, max_value=600.0, value=120.0, step=10.0)
     k_reg = st.slider("Acoplamiento Regenerativo (k_reg)", min_value=0.0, max_value=0.5, value=0.15, step=0.01)
@@ -533,13 +566,18 @@ with st.sidebar:
 if ini_file is not None:
     parsed_ini = parsear_pasteur_ini(ini_file.getvalue().decode("latin-1", errors="replace"))
     st.session_state["krones_ini"] = parsed_ini
-    if st.sidebar.button("Aplicar Geometría de Pasteur.ini (11 zonas)", use_container_width=True):
-        st.session_state["geom_df"] = parsed_ini["geom_df"].copy()
+    st.sidebar.caption(f"Pasteur.ini detectado: {len(parsed_ini['geom_df'])} zonas L9")
+    if st.sidebar.button("Cargar L9 (11 zonas) desde Pasteur.ini", use_container_width=True):
+        st.session_state["geom_df"] = adaptar_geometria_a_zonas(parsed_ini["geom_df"], int(n_zonas), tau_ref_s)
+    if int(n_zonas) != len(parsed_ini["geom_df"]) and st.sidebar.button(
+        f"Adaptar Pasteur.ini a {int(n_zonas)} cámaras", use_container_width=True
+    ):
+        st.session_state["geom_df"] = adaptar_geometria_a_zonas(parsed_ini["geom_df"], int(n_zonas), tau_ref_s)
 
-if "geom_df" not in st.session_state or (
-    ini_file is None and len(st.session_state["geom_df"]) != int(n_zonas)
-):
-    st.session_state["geom_df"] = construir_geometria_editable(n_zonas, longitud_total_m, tau_ref_s)
+if "geom_df" not in st.session_state:
+    st.session_state["geom_df"] = construir_geometria_editable(int(n_zonas), longitud_total_m, tau_ref_s)
+elif len(st.session_state["geom_df"]) != int(n_zonas):
+    st.session_state["geom_df"] = adaptar_geometria_a_zonas(st.session_state["geom_df"], int(n_zonas), tau_ref_s)
 
 tab_gemelo, tab_io, tab_train = st.tabs([
     "Gemelo Digital Editable",
